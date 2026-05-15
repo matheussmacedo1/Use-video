@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Formação de Futebol</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="header">
+    <div class="header-title">
+      <span class="logo">⚽</span>
+      <h1>Formação de Futebol</h1>
+    </div>
+    <div class="controls">
+      <button id="startCamera" class="btn btn-primary">Iniciar Câmera</button>
+      <button id="recordBtn" class="btn btn-record" disabled>⏺ Gravar</button>
+      <button id="stopBtn" class="btn btn-stop" disabled>⏹ Parar</button>
+      <div id="recIndicator" class="rec-indicator hidden">
+        <span class="dot"></span>
+        <span class="timer-text" id="recTimer">00:00</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <!-- Camera — left side -->
+    <div class="camera-panel">
+      <div class="camera-container">
+        <video id="webcam" autoplay muted playsinline></video>
+        <div class="camera-placeholder" id="cameraPlaceholder">
+          <span>📷</span>
+          <p>Clique em "Iniciar Câmera"</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Field — right side -->
+    <div class="field-panel">
+      <div class="field-wrapper">
+        <canvas id="fieldCanvas"></canvas>
+      </div>
+
+      <div class="formation-row">
+        <label for="formationName">Formação:</label>
+        <input id="formationName" class="formation-input" type="text"
+               placeholder="ex: 4-3-3" maxlength="12">
+        <span class="hint">Duplo clique no campo remove o jogador</span>
+      </div>
+
+      <div class="bench">
+        <span class="bench-label">Arraste para o campo:</span>
+        <div id="benchPlayers" class="bench-players"></div>
+        <button id="resetBtn" class="btn btn-sm">Limpar campo</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Off-screen composite canvas used for recording -->
+  <canvas id="recordCanvas" style="display:none"></canvas>
+
+  <script src="app.js"></script>
+</body>
+</html>
