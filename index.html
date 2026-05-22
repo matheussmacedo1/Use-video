@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Formação de Futebol</title>
+  <title>Terapia por Ondas de Choque</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="header">
     <div class="header-title">
-      <span class="logo">⚽</span>
-      <h1>Formação de Futebol</h1>
+      <span class="logo">🩺</span>
+      <h1>Terapia por Ondas de Choque</h1>
     </div>
     <div class="controls">
       <button id="startCamera" class="btn btn-primary">Iniciar Câmera</button>
@@ -35,23 +35,18 @@
       </div>
     </div>
 
-    <!-- Field — right side -->
-    <div class="field-panel">
-      <div class="field-wrapper">
-        <canvas id="fieldCanvas"></canvas>
+    <!-- Medical image — right side -->
+    <div class="image-panel">
+      <div class="image-container">
+        <div class="image-placeholder" id="imagePlaceholder">
+          <span>🎤</span>
+          <p>Aguardando condição médica...</p>
+          <p class="hint-text">Diga: "fascite plantar", "tendinite patelar"...</p>
+        </div>
       </div>
-
-      <div class="formation-row">
-        <label for="formationName">Formação:</label>
-        <input id="formationName" class="formation-input" type="text"
-               placeholder="ex: 4-3-3" maxlength="12">
-        <span class="hint">Duplo clique no campo remove o jogador</span>
-      </div>
-
-      <div class="bench">
-        <span class="bench-label">Arraste para o campo:</span>
-        <div id="benchPlayers" class="bench-players"></div>
-        <button id="resetBtn" class="btn btn-sm">Limpar campo</button>
+      <div class="image-caption-bar">
+        <span id="imageLabel"></span>
+        <span id="speechStatus" class="speech-status"></span>
       </div>
     </div>
   </main>

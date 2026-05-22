@@ -1,326 +1,185 @@
 'use strict';
 
 // ===== CONSTANTS =====
-const POSITION_LABELS = ['GK', 'LD', 'ZAG', 'ZAG', 'LE', 'VOL', 'MC', 'VOL', 'MEI', 'CA', 'PD'];
-const PLAYER_RADIUS = 17;
-const GK_COLOR   = '#c47b00';
-const FIELD_COLOR = '#1352a0';
-
-// Field canvas internal size
-const FW = 400, FH = 600;
-// Recording canvas size
 const RW = 1280, RH = 720;
+const IMAGE_TIMEOUT_MS = 30_000;
 
-// Field inner drawing area (with padding for goals)
-const FI = { x: 24, y: 24, w: FW - 48, h: FH - 48 };
+const CONDITION_MAP = {
+  'fascite plantar':              { ptTerm: 'Fascite_plantar',                enTerm: 'Plantar_fasciitis' },
+  'tendinite patelar':            { ptTerm: 'Tendinite_patelar',              enTerm: 'Patellar_tendinitis' },
+  'epicondilite lateral':         { ptTerm: 'Epicondilite_lateral',           enTerm: 'Tennis_elbow' },
+  'cotovelo de tenista':          { ptTerm: 'Epicondilite_lateral',           enTerm: 'Tennis_elbow' },
+  'epicondilite medial':          { ptTerm: 'Epicondilite_medial',            enTerm: 'Golfer%27s_elbow' },
+  'cotovelo de golfista':         { ptTerm: 'Epicondilite_medial',            enTerm: 'Golfer%27s_elbow' },
+  'manguito rotador':             { ptTerm: 'Manguito_rotador',               enTerm: 'Rotator_cuff' },
+  'tendinite do ombro':           { ptTerm: 'Manguito_rotador',               enTerm: 'Rotator_cuff' },
+  'calcificacao no ombro':        { ptTerm: 'Tendinite_calcificante',         enTerm: 'Calcific_tendinitis' },
+  'calcificacao ombro':           { ptTerm: 'Tendinite_calcificante',         enTerm: 'Calcific_tendinitis' },
+  'tendinite de aquiles':         { ptTerm: 'Tendinite_de_Aquiles',           enTerm: 'Achilles_tendinitis' },
+  'sindrome da banda iliotibial': { ptTerm: 'Síndrome_da_banda_iliotibial',   enTerm: 'Iliotibial_band_syndrome' },
+};
 
 // ===== DOM =====
-const webcamVideo        = document.getElementById('webcam');
-const fieldCanvas        = document.getElementById('fieldCanvas');
-const recordCanvas       = document.getElementById('recordCanvas');
-const benchDiv           = document.getElementById('benchPlayers');
-const cameraPlaceholder  = document.getElementById('cameraPlaceholder');
-const startCameraBtn     = document.getElementById('startCamera');
-const recordBtn          = document.getElementById('recordBtn');
-const stopBtn            = document.getElementById('stopBtn');
-const recIndicator       = document.getElementById('recIndicator');
-const recTimerSpan       = document.getElementById('recTimer');
-const formationInput     = document.getElementById('formationName');
-const resetBtn           = document.getElementById('resetBtn');
+const webcamVideo       = document.getElementById('webcam');
+const recordCanvas      = document.getElementById('recordCanvas');
+const cameraPlaceholder = document.getElementById('cameraPlaceholder');
+const startCameraBtn    = document.getElementById('startCamera');
+const recordBtn         = document.getElementById('recordBtn');
+const stopBtn           = document.getElementById('stopBtn');
+const recIndicator      = document.getElementById('recIndicator');
+const recTimerSpan      = document.getElementById('recTimer');
+const imageLabelEl      = document.getElementById('imageLabel');
+const speechStatusEl    = document.getElementById('speechStatus');
+const imagePlaceholder  = document.getElementById('imagePlaceholder');
 
-fieldCanvas.width  = FW;
-fieldCanvas.height = FH;
 recordCanvas.width  = RW;
 recordCanvas.height = RH;
 
-const fCtx = fieldCanvas.getContext('2d');
 const rCtx = recordCanvas.getContext('2d');
 
 // ===== STATE =====
 const state = {
-  players: Array.from({ length: 11 }, (_, i) => ({
-    id: i + 1,
-    number: i + 1,
-    label: POSITION_LABELS[i],
-    onField: false,
-    x: 0,
-    y: 0,
-  })),
-  drag: null,           // { source:'field', playerId, cx, cy }
-  dragFromBench: null,  // player object being dragged from bench
   webcamStream: null,
   mediaRecorder: null,
   recording: false,
   chunks: [],
   recStartTime: 0,
   timerInterval: null,
+  currentImage: null,
+  currentImageLabel: '',
+  imageFadeTimeout: null,
+  speechActive: false,
+  fetchInFlight: false,
 };
 
-// ===== FIELD DRAWING =====
+// ===== SPEECH RECOGNITION =====
 
-function drawField() {
-  const { x, y, w, h } = FI;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-
-  // Background
-  fCtx.fillStyle = '#1a6b3a';
-  fCtx.fillRect(0, 0, FW, FH);
-
-  // Alternating grass stripes
-  const stripeCount = 10;
-  const sh = h / stripeCount;
-  for (let i = 0; i < stripeCount; i += 2) {
-    fCtx.fillStyle = '#1e7a41';
-    fCtx.fillRect(x, y + i * sh, w, sh);
+function initSpeech() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    setSpeechStatus('Reconhecimento de voz indisponível — use Chrome', 'error');
+    return;
   }
 
-  fCtx.strokeStyle = 'rgba(255,255,255,0.88)';
-  fCtx.lineWidth = 2;
-  fCtx.lineJoin = 'round';
+  const recognition = new SR();
+  recognition.lang = 'pt-BR';
+  recognition.continuous = true;
+  recognition.interimResults = true;
 
-  // Touchline
-  fCtx.strokeRect(x, y, w, h);
+  recognition.onresult = handleSpeechResult;
 
-  // Halfway line
-  fCtx.beginPath();
-  fCtx.moveTo(x, cy);
-  fCtx.lineTo(x + w, cy);
-  fCtx.stroke();
-
-  // Center circle
-  const cr = (9.15 / 68) * w;
-  fCtx.beginPath();
-  fCtx.arc(cx, cy, cr, 0, Math.PI * 2);
-  fCtx.stroke();
-
-  // Center spot
-  fCtx.beginPath();
-  fCtx.arc(cx, cy, 3, 0, Math.PI * 2);
-  fCtx.fillStyle = 'rgba(255,255,255,0.88)';
-  fCtx.fill();
-
-  // Penalty and goal areas (scaled from real dimensions)
-  const paW = (40.32 / 68) * w;
-  const paH = (16.5  / 105) * h;
-  const gaW = (18.32 / 68) * w;
-  const gaH = (5.5   / 105) * h;
-  const penDist = (11 / 105) * h;
-
-  // Top penalty area
-  fCtx.strokeRect(cx - paW / 2, y, paW, paH);
-  fCtx.strokeRect(cx - gaW / 2, y, gaW, gaH);
-  // Bottom penalty area
-  fCtx.strokeRect(cx - paW / 2, y + h - paH, paW, paH);
-  fCtx.strokeRect(cx - gaW / 2, y + h - gaH, gaW, gaH);
-
-  // Penalty spots
-  fCtx.fillStyle = 'rgba(255,255,255,0.88)';
-  [[cx, y + penDist], [cx, y + h - penDist]].forEach(([px, py]) => {
-    fCtx.beginPath();
-    fCtx.arc(px, py, 3, 0, Math.PI * 2);
-    fCtx.fill();
-  });
-
-  // D arcs (clipped to show only the part outside the penalty area)
-  // Top D
-  fCtx.save();
-  fCtx.beginPath();
-  fCtx.rect(x - 2, y + paH, w + 4, h);
-  fCtx.clip();
-  fCtx.beginPath();
-  fCtx.arc(cx, y + penDist, cr, 0, Math.PI * 2);
-  fCtx.stroke();
-  fCtx.restore();
-
-  // Bottom D
-  fCtx.save();
-  fCtx.beginPath();
-  fCtx.rect(x - 2, y, w + 4, h - paH);
-  fCtx.clip();
-  fCtx.beginPath();
-  fCtx.arc(cx, y + h - penDist, cr, 0, Math.PI * 2);
-  fCtx.stroke();
-  fCtx.restore();
-
-  // Corner arcs
-  const cornerR = 9;
-  [
-    [x,     y,     0,           Math.PI / 2],
-    [x + w, y,     Math.PI / 2, Math.PI],
-    [x,     y + h, -Math.PI / 2, 0],
-    [x + w, y + h, Math.PI,     3 * Math.PI / 2],
-  ].forEach(([cx2, cy2, s, e]) => {
-    fCtx.beginPath();
-    fCtx.arc(cx2, cy2, cornerR, s, e);
-    fCtx.stroke();
-  });
-
-  // Goals
-  const gw = (7.32 / 68) * w;
-  const gd = 10;
-  fCtx.strokeRect(cx - gw / 2, y - gd, gw, gd);
-  fCtx.strokeRect(cx - gw / 2, y + h, gw, gd);
-
-  // Formation name label
-  const name = formationInput.value.trim();
-  if (name) {
-    fCtx.fillStyle = 'rgba(255,255,255,0.55)';
-    fCtx.font = 'bold 18px "Segoe UI", sans-serif';
-    fCtx.textAlign = 'center';
-    fCtx.textBaseline = 'middle';
-    fCtx.fillText(name, cx, cy);
-  }
-}
-
-function drawPlayers() {
-  for (const p of state.players) {
-    if (!p.onField) continue;
-    // Skip currently-dragged player (draw it on top later)
-    if (state.drag?.source === 'field' && state.drag.playerId === p.id) continue;
-    renderToken(fCtx, p.x, p.y, p.number, p.label, 1);
-  }
-
-  // Dragging player rendered on top
-  if (state.drag?.source === 'field') {
-    const p = state.players.find(pl => pl.id === state.drag.playerId);
-    if (p) renderToken(fCtx, state.drag.cx, state.drag.cy, p.number, p.label, 0.75);
-  }
-}
-
-function renderToken(ctx, x, y, num, label, alpha) {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-
-  // Shadow
-  ctx.beginPath();
-  ctx.arc(x, y + 2, PLAYER_RADIUS, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(0,0,0,0.38)';
-  ctx.fill();
-
-  // Jersey circle
-  ctx.beginPath();
-  ctx.arc(x, y, PLAYER_RADIUS, 0, Math.PI * 2);
-  ctx.fillStyle = num === 1 ? GK_COLOR : FIELD_COLOR;
-  ctx.fill();
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  // Number
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 13px "Segoe UI", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(num), x, y);
-
-  // Position label below token
-  ctx.font = '9px "Segoe UI", sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.fillText(label, x, y + PLAYER_RADIUS + 9);
-
-  ctx.restore();
-}
-
-// ===== BENCH =====
-
-function rebuildBench() {
-  benchDiv.innerHTML = '';
-  state.players
-    .filter(p => !p.onField)
-    .forEach(p => {
-      const div = document.createElement('div');
-      div.className = 'bench-token' + (p.number === 1 ? ' gk' : '');
-      div.draggable = true;
-      div.dataset.id = p.id;
-      div.innerHTML = `<div class="token-circle">${p.number}</div><span class="token-pos">${p.label}</span>`;
-
-      div.addEventListener('dragstart', e => {
-        state.dragFromBench = p;
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', String(p.id));
-      });
-
-      benchDiv.appendChild(div);
-    });
-}
-
-// ===== CANVAS COORDINATE HELPER =====
-
-function canvasPos(e) {
-  const r = fieldCanvas.getBoundingClientRect();
-  return {
-    x: (e.clientX - r.left) * (FW / r.width),
-    y: (e.clientY - r.top)  * (FH / r.height),
+  recognition.onerror = e => {
+    if (e.error === 'not-allowed') {
+      setSpeechStatus('Microfone bloqueado — permita acesso', 'error');
+      state.speechActive = false;
+      return;
+    }
+    if (['network', 'aborted', 'no-speech'].includes(e.error)) {
+      setTimeout(() => { if (state.speechActive) recognition.start(); }, 500);
+    }
   };
+
+  recognition.onend = () => {
+    if (state.speechActive) setTimeout(() => recognition.start(), 200);
+  };
+
+  state.speechActive = true;
+  recognition.start();
+  setSpeechStatus('Ouvindo...', 'active');
 }
 
-function hitPlayer(x, y) {
-  return state.players.find(p =>
-    p.onField && Math.hypot(p.x - x, p.y - y) <= PLAYER_RADIUS + 5
-  );
+function handleSpeechResult(event) {
+  let transcript = '';
+  for (let i = event.resultIndex; i < event.results.length; i++) {
+    transcript += event.results[i][0].transcript;
+  }
+
+  const normalized = transcript
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z\s]/g, '');
+
+  for (const [keyword, terms] of Object.entries(CONDITION_MAP)) {
+    const normalizedKey = keyword
+      .normalize('NFD')
+      .replace(/[̀-ͯ]/g, '');
+    if (normalized.includes(normalizedKey)) {
+      fetchAndDisplayImage(terms, keyword);
+      return;
+    }
+  }
 }
 
-// ===== DRAG: bench → field =====
+// ===== IMAGE FETCH =====
 
-fieldCanvas.addEventListener('dragover', e => e.preventDefault());
+async function fetchAndDisplayImage(terms, label) {
+  if (state.fetchInFlight) return;
+  state.fetchInFlight = true;
 
-fieldCanvas.addEventListener('drop', e => {
-  e.preventDefault();
-  if (!state.dragFromBench) return;
-  const pos = canvasPos(e);
-  const p = state.players.find(pl => pl.id === state.dragFromBench.id);
-  if (p) {
-    p.onField = true;
-    p.x = pos.x;
-    p.y = pos.y;
+  try {
+    let imageUrl = await fetchWikipediaImage('pt', terms.ptTerm);
+    if (!imageUrl) {
+      imageUrl = await fetchWikipediaImage('en', terms.enTerm);
+    }
+    if (imageUrl) {
+      loadOverlayImage(imageUrl, label);
+    } else {
+      setImageLabel(label + ' (sem imagem)');
+    }
+  } catch (err) {
+    console.warn('Wikipedia fetch failed:', err);
+  } finally {
+    state.fetchInFlight = false;
   }
-  state.dragFromBench = null;
-  rebuildBench();
-});
+}
 
-// ===== DRAG: reposition on field =====
-
-fieldCanvas.addEventListener('mousedown', e => {
-  if (e.button !== 0) return;
-  const pos = canvasPos(e);
-  const p = hitPlayer(pos.x, pos.y);
-  if (p) {
-    state.drag = { source: 'field', playerId: p.id, cx: pos.x, cy: pos.y };
-    fieldCanvas.style.cursor = 'grabbing';
+async function fetchWikipediaImage(lang, term) {
+  try {
+    const url = `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(term)}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    return data?.thumbnail?.source ?? null;
+  } catch {
+    return null;
   }
-});
+}
 
-window.addEventListener('mousemove', e => {
-  if (!state.drag) return;
-  const pos = canvasPos(e);
-  state.drag.cx = pos.x;
-  state.drag.cy = pos.y;
-});
+function loadOverlayImage(src, label) {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    state.currentImage = img;
+    setImageLabel(label);
+    resetImageTimeout();
+    imagePlaceholder.style.display = 'none';
+  };
+  img.onerror = () => {
+    console.warn('Image load failed:', src);
+  };
+  img.src = src;
+}
 
-window.addEventListener('mouseup', e => {
-  if (!state.drag) return;
-  const pos = canvasPos(e);
-  const p = state.players.find(pl => pl.id === state.drag.playerId);
-  if (p) {
-    p.x = clamp(pos.x, FI.x + PLAYER_RADIUS, FI.x + FI.w - PLAYER_RADIUS);
-    p.y = clamp(pos.y, FI.y + PLAYER_RADIUS, FI.y + FI.h - PLAYER_RADIUS);
-  }
-  state.drag = null;
-  fieldCanvas.style.cursor = 'crosshair';
-});
+function resetImageTimeout() {
+  clearTimeout(state.imageFadeTimeout);
+  state.imageFadeTimeout = setTimeout(() => {
+    state.currentImage = null;
+    state.currentImageLabel = '';
+    imageLabelEl.textContent = '';
+    imagePlaceholder.style.display = '';
+  }, IMAGE_TIMEOUT_MS);
+}
 
-// Double-click removes player back to bench
-fieldCanvas.addEventListener('dblclick', e => {
-  const pos = canvasPos(e);
-  const p = hitPlayer(pos.x, pos.y);
-  if (p) {
-    p.onField = false;
-    rebuildBench();
-  }
-});
+function setImageLabel(text) {
+  state.currentImageLabel = text;
+  imageLabelEl.textContent = text;
+}
 
-function clamp(v, min, max) { return Math.min(max, Math.max(min, v)); }
+function setSpeechStatus(text, type) {
+  speechStatusEl.textContent = text;
+  speechStatusEl.className = 'speech-status' + (type ? ' ' + type : '');
+}
 
 // ===== CAMERA =====
 
@@ -337,6 +196,7 @@ async function startCamera() {
     startCameraBtn.disabled = true;
     startCameraBtn.textContent = 'Câmera Ativa ✓';
     recordBtn.disabled = false;
+    initSpeech();
   } catch (err) {
     alert('Erro ao acessar câmera/microfone:\n' + err.message);
   }
@@ -378,30 +238,40 @@ function compositeFrame() {
   rCtx.lineTo(half, RH);
   rCtx.stroke();
 
-  // Right — football field (letterboxed)
-  const fieldAR = FW / FH;
-  let dw, dh, ox, oy;
-  if (half / RH > fieldAR) {
-    dh = RH;
-    dw = dh * fieldAR;
-    ox = half + (half - dw) / 2;
-    oy = 0;
+  // Right — medical image or placeholder
+  rCtx.fillStyle = '#0d1117';
+  rCtx.fillRect(half, 0, half, RH);
+
+  if (state.currentImage) {
+    const iw = state.currentImage.naturalWidth;
+    const ih = state.currentImage.naturalHeight;
+    const scale = Math.min(half / iw, RH / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    const ox = half + (half - dw) / 2;
+    const oy = (RH - dh) / 2;
+    rCtx.drawImage(state.currentImage, ox, oy, dw, dh);
+
+    rCtx.fillStyle = 'rgba(0,0,0,0.55)';
+    rCtx.fillRect(half, RH - 36, half, 36);
+    rCtx.fillStyle = '#fff';
+    rCtx.font = 'bold 15px "Segoe UI", sans-serif';
+    rCtx.textAlign = 'center';
+    rCtx.textBaseline = 'middle';
+    rCtx.fillText(state.currentImageLabel, half + half / 2, RH - 18);
   } else {
-    dw = half;
-    dh = dw / fieldAR;
-    ox = half;
-    oy = (RH - dh) / 2;
+    rCtx.fillStyle = '#2a2a2a';
+    rCtx.font = '16px "Segoe UI", sans-serif';
+    rCtx.textAlign = 'center';
+    rCtx.textBaseline = 'middle';
+    rCtx.fillText('Aguardando condição médica...', half + half / 2, RH / 2);
   }
-  rCtx.drawImage(fieldCanvas, ox, oy, dw, dh);
 }
 
 // ===== RENDER LOOP =====
 
 function startRenderLoop() {
   function loop() {
-    fCtx.clearRect(0, 0, FW, FH);
-    drawField();
-    drawPlayers();
     compositeFrame();
     requestAnimationFrame(loop);
   }
@@ -464,7 +334,7 @@ function saveVideo() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `formacao-${new Date().toISOString().slice(0, 19).replace(/[:.]/g, '-')}.webm`;
+  a.download = `terapia-ondas-choque-${new Date().toISOString().slice(0, 19).replace(/[:.]/g, '-')}.webm`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -474,14 +344,9 @@ function saveVideo() {
 // ===== INIT =====
 
 function init() {
-  rebuildBench();
   startCameraBtn.addEventListener('click', startCamera);
   recordBtn.addEventListener('click', startRecording);
   stopBtn.addEventListener('click', stopRecording);
-  resetBtn.addEventListener('click', () => {
-    state.players.forEach(p => { p.onField = false; });
-    rebuildBench();
-  });
   startRenderLoop();
 }
 
